@@ -1,0 +1,17 @@
+data/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+*.pt
+*.onnx
+.pytest_cache/
+.mypy_cache/
+credentials*.json
+*.mkv
+*.mp4
+*.avi
+outputs/
+.cache/

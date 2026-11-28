@@ -1,0 +1,59 @@
+"""PlayerTag entry point."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from PyQt6.QtWidgets import QApplication
+
+from playertag.config import load_config
+from playertag.ui import MainWindow
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="PlayerTag prototype")
+    parser.add_argument(
+        "--config",
+        default="config.yaml",
+        help="Path to config.yaml",
+    )
+    parser.add_argument(
+        "--video",
+        default=None,
+        help="Override video path",
+    )
+    parser.add_argument(
+        "--roster",
+        default=None,
+        help="Override roster.xlsx / .csv path",
+    )
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    if args.video:
+        cfg.setdefault("video", {})["path"] = args.video
+    if args.roster:
+        cfg.setdefault("roster", {})["path"] = args.roster
+
+    # Soft Google Sheet sync at startup only.
+    roster_cfg = cfg.get("roster", {})
+    sheet_id = roster_cfg.get("google_sheet_id")
+    if sheet_id:
+        from playertag.roster.sheets import refresh_from_google_sheet
+        import os
+
+        refresh_from_google_sheet(
+            sheet_id,
+            roster_cfg.get("path", "fixtures/rosters/sample_roster.xlsx"),
+            credentials_path=os.environ.get("PLAYERTAG_GOOGLE_CREDENTIALS"),
+        )
+
+    app = QApplication(sys.argv)
+    window = MainWindow(cfg)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

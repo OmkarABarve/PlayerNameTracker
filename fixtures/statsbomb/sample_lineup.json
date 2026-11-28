@@ -1,0 +1,36 @@
+[
+  {
+    "team_name": "Manchester City",
+    "lineup": [
+      {
+        "player_name": "Joe Hart",
+        "jersey_number": 1
+      },
+      {
+        "player_name": "Raheem Sterling",
+        "jersey_number": 7
+      },
+      {
+        "player_name": "Sergio Aguero",
+        "jersey_number": 10
+      }
+    ]
+  },
+  {
+    "team_name": "Liverpool",
+    "lineup": [
+      {
+        "player_name": "Simon Mignolet",
+        "jersey_number": 1
+      },
+      {
+        "player_name": "Philippe Coutinho",
+        "jersey_number": 10
+      },
+      {
+        "player_name": "Jordan Henderson",
+        "jersey_number": 14
+      }
+    ]
+  }
+]

@@ -1,0 +1,60 @@
+video:
+  path: data/soccernet/england_epl/2015-2016/2015-11-21 - 20-30 Manchester City 1 - 4 Liverpool/1_720p.mkv
+  drop_late_frames: true
+
+detect:
+  model: yolo11n.pt
+  imgsz: 640
+  conf: 0.35
+  device: null  # null = auto
+  min_box_area: 800
+  grass_hue_low: 35
+  grass_hue_high: 95
+  grass_sat_min: 40
+  grass_ratio_min: 0.25
+
+track:
+  track_thresh: 0.25
+  track_buffer: 30
+  match_thresh: 0.8
+
+ocr:
+  backend: easyocr  # easyocr | paddle
+  every_n_frames: 8
+  max_per_frame: 2
+  locked_every_n_frames: 45
+  min_confidence: 0.45
+  upscale: 2.5
+  gpu: true
+
+identity:
+  lock_confidence: 0.92
+  lock_min_reads: 1
+  soft_lock_confidence: 0.75
+  soft_lock_min_reads: 3
+  relock_confidence: 0.85
+  relock_min_reads: 4
+  team_mismatch_frames: 12
+
+team:
+  outlier_lab_distance: 45.0
+  swap: false
+
+scene:
+  threshold: 0.45
+  downscale: 64
+
+label:
+  position: above  # above | below
+  opacity: 0.72
+  ema_alpha: 0.35
+  font_px: 16
+
+roster:
+  path: fixtures/rosters/sample_roster.xlsx
+  statsbomb_path: null  # e.g. fixtures/statsbomb/lineup.json
+  google_sheet_id: null
+
+ui:
+  debug: true
+  window_title: PlayerTag
