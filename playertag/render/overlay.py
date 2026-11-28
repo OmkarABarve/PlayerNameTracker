@@ -16,12 +16,12 @@ class OverlayWindow(QWidget):
     def __init__(
         self,
         opacity: float = 0.72,
-        font_px: int = 16,
+        font_px: int = 8,
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
         self.opacity = opacity
-        self.font_px = font_px
+        self.font_px = max(4, int(font_px))
         self._labels: List[LabelAnchor] = []
         self._mapping: Optional[LetterboxMapping] = None
         self._frame_size = (1280, 720)
@@ -65,6 +65,10 @@ class OverlayWindow(QWidget):
         top_left = video_widget.mapToGlobal(QPoint(0, 0))
         self.setGeometry(QRect(top_left, geo.size()))
         self._mapping = letterbox_mapping(frame_w, frame_h, geo.width(), geo.height())
+
+    def set_font_px(self, font_px: int) -> None:
+        self.font_px = max(4, int(font_px))
+        self.update()
 
     def set_labels(self, labels: List[LabelAnchor]) -> None:
         self._labels = list(labels)

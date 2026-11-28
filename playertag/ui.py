@@ -54,10 +54,10 @@ class PipelineWorker(threading.Thread):
         self.cfg = cfg
         self.out_queue = out_queue
         self.control = control
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
 
     def run(self) -> None:
         video_path = Path(self.cfg["video"]["path"])
@@ -84,7 +84,7 @@ class PipelineWorker(threading.Thread):
         next_t = time.perf_counter()
 
         try:
-            while not self._stop.is_set():
+            while not self._stop_event.is_set():
                 if self.control.get("paused"):
                     time.sleep(0.05)
                     continue
@@ -94,6 +94,10 @@ class PipelineWorker(threading.Thread):
 
                 if self.control.pop("swap_teams", False):
                     pipeline.toggle_team_swap()
+
+                position = self.control.pop("label_position", None)
+                if position is not None:
+                    pipeline.set_label_position(str(position))
 
                 ok, frame = source.read()
                 if not ok or frame is None:
@@ -134,7 +138,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.cfg = cfg
         self.setWindowTitle(cfg.get("ui", {}).get("window_title", "PlayerTag"))
-        self.debug = bool(cfg.get("ui", {}).get("debug", True))
+        ui_cfg = cfg.get("ui", {})
+        # `debug: true` turns both marks on, for older configs.
+        debug_on = bool(ui_cfg.get("debug", False))
+        self.show_boxes = bool(ui_cfg.get("show_boxes", debug_on))
+        self.show_team_labels = bool(ui_cfg.get("show_team_labels", debug_on))
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -144,14 +152,21 @@ class MainWindow(QMainWindow):
         self.resize(1280, 720)
 
         label_cfg = cfg.get("label", {})
+        self.label_position = (
+            "below" if str(label_cfg.get("position", "above")).lower() == "below" else "above"
+        )
+        self.font_px = max(4, int(label_cfg.get("font_px", 8)))
         self.overlay = OverlayWindow(
             opacity=float(label_cfg.get("opacity", 0.72)),
-            font_px=int(label_cfg.get("font_px", 16)),
+            font_px=self.font_px,
         )
         self.overlay.show()
 
         self.out_queue: queue.Queue = queue.Queue(maxsize=1)
-        self.control: Dict[str, Any] = {"paused": False}
+        self.control: Dict[str, Any] = {
+            "paused": False,
+            "label_position": self.label_position,
+        }
         self.worker = PipelineWorker(cfg, self.out_queue, self.control)
         self.worker.start()
 
@@ -163,6 +178,9 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Space"), self, activated=self._toggle_pause)
         QShortcut(QKeySequence("D"), self, activated=self._toggle_debug)
         QShortcut(QKeySequence("S"), self, activated=self._swap_teams)
+        QShortcut(QKeySequence("P"), self, activated=self._toggle_label_position)
+        QShortcut(QKeySequence("]"), self, activated=self._font_bigger)
+        QShortcut(QKeySequence("["), self, activated=self._font_smaller)
         QShortcut(QKeySequence("Q"), self, activated=self.close)
         QShortcut(QKeySequence("Esc"), self, activated=self.close)
 
@@ -170,10 +188,32 @@ class MainWindow(QMainWindow):
         self.control["paused"] = not self.control.get("paused", False)
 
     def _toggle_debug(self) -> None:
-        self.debug = not self.debug
+        show = not (self.show_boxes or self.show_team_labels)
+        self.show_boxes = show
+        self.show_team_labels = show
 
     def _swap_teams(self) -> None:
         self.control["swap_teams"] = True
+
+    def _toggle_label_position(self) -> None:
+        self.label_position = "below" if self.label_position == "above" else "above"
+        self.control["label_position"] = self.label_position
+        self.setWindowTitle(
+            f"{self.cfg.get('ui', {}).get('window_title', 'PlayerTag')}  [{self.label_position}, {self.font_px}px]"
+        )
+
+    def _font_bigger(self) -> None:
+        self._set_font_px(self.font_px + 1)
+
+    def _font_smaller(self) -> None:
+        self._set_font_px(self.font_px - 1)
+
+    def _set_font_px(self, font_px: int) -> None:
+        self.font_px = max(4, min(48, int(font_px)))
+        self.overlay.set_font_px(self.font_px)
+        self.setWindowTitle(
+            f"{self.cfg.get('ui', {}).get('window_title', 'PlayerTag')}  [{self.label_position}, {self.font_px}px]"
+        )
 
     def _on_tick(self) -> None:
         try:
@@ -184,8 +224,14 @@ class MainWindow(QMainWindow):
 
         frame = result.frame_bgr
         self._frame_size = (frame.shape[1], frame.shape[0])
-        if self.debug:
-            frame = draw_debug(frame, result.debug_tracks, result.fps)
+        if self.show_boxes or self.show_team_labels:
+            frame = draw_debug(
+                frame,
+                result.debug_tracks,
+                result.fps,
+                show_boxes=self.show_boxes,
+                show_team_labels=self.show_team_labels,
+            )
         self.video.show_bgr(frame)
         self.overlay.set_labels(result.labels)
         self._sync_overlay()

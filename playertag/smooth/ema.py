@@ -17,8 +17,11 @@ class LabelAnchor:
 class EmaSmoother:
     def __init__(self, alpha: float = 0.35, position: str = "above"):
         self.alpha = alpha
-        self.position = position
+        self.position = "below" if str(position).lower() == "below" else "above"
         self._state: Dict[int, Tuple[float, float]] = {}
+
+    def set_position(self, position: str) -> None:
+        self.position = "below" if str(position).lower() == "below" else "above"
 
     def reset(self) -> None:
         self._state.clear()

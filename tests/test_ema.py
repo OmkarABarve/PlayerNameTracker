@@ -19,6 +19,16 @@ def test_ema_below_uses_bottom():
     assert a.y == 48
 
 
+def test_ema_set_position_toggles_anchor():
+    s = EmaSmoother(alpha=1.0, position="above")
+    s.set_position("below")
+    a = s.update(2, (10, 20, 30, 40), "B")
+    assert a.y == 48
+    s.set_position("above")
+    b = s.update(3, (10, 20, 30, 40), "C")
+    assert b.y == 12
+
+
 def test_ema_prune_and_reset():
     s = EmaSmoother(alpha=0.5)
     s.update(1, (0, 0, 10, 10), "A")

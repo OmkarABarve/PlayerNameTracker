@@ -28,6 +28,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override roster.xlsx / .csv path",
     )
+    parser.add_argument(
+        "--font-px",
+        type=int,
+        default=None,
+        help="Name label font size in points (default from config, currently 8)",
+    )
+    parser.add_argument(
+        "--label-position",
+        choices=("above", "below"),
+        default=None,
+        help="Place name labels above or below each player",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -35,6 +47,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg.setdefault("video", {})["path"] = args.video
     if args.roster:
         cfg.setdefault("roster", {})["path"] = args.roster
+    if args.font_px is not None:
+        cfg.setdefault("label", {})["font_px"] = max(4, int(args.font_px))
+    if args.label_position is not None:
+        cfg.setdefault("label", {})["position"] = args.label_position
 
     # Soft Google Sheet sync at startup only.
     roster_cfg = cfg.get("roster", {})

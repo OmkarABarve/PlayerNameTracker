@@ -48,7 +48,7 @@ label:
   position: above  # above | below
   opacity: 0.72
   ema_alpha: 0.35
-  font_px: 16
+  font_px: 8  # point size; half of the original 16. Change anytime, or use [ ] / P in-app.
 
 roster:
   path: fixtures/rosters/sample_roster.xlsx
@@ -56,5 +56,8 @@ roster:
   google_sheet_id: null
 
 ui:
-  debug: true
+  # Product view leaves these off. Press D to show boxes and the team tag together.
+  debug: false
+  show_boxes: false
+  show_team_labels: false
   window_title: PlayerTag

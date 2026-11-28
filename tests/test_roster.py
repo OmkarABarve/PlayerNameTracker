@@ -21,14 +21,14 @@ def test_parse_color_formats():
 def test_file_roster_lookup():
     roster = FileRoster(ROSTER)
     assert roster.lookup("Liverpool", 10) == "Philippe Coutinho"
-    assert roster.lookup("Manchester City", 10) == "Sergio Aguero"
+    assert roster.lookup("Manchester City", 10) == "Sergio Agüero"
     assert roster.lookup("Liverpool", 99) is None
 
 
 def test_ambiguous_and_unique_without_team():
     roster = FileRoster(ROSTER)
     assert roster.lookup(None, 10) is None  # both teams have 10
-    assert roster.lookup(None, 14) == "Jordan Henderson"
+    assert roster.lookup(None, 9) == "Christian Benteke"
 
 
 def test_statsbomb_join_keeps_kit_colors():

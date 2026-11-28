@@ -114,6 +114,10 @@ class Pipeline:
         self.team.set_swap(not self.team.swap)
         return self.team.swap
 
+    def set_label_position(self, position: str) -> str:
+        self.smoother.set_position(position)
+        return self.smoother.position
+
     def _on_scene_cut(self) -> None:
         self.tracker.reset()
         self.identity.reset()
