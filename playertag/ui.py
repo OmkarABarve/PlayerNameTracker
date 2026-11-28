@@ -99,6 +99,20 @@ class PipelineWorker(threading.Thread):
                 if position is not None:
                     pipeline.set_label_position(str(position))
 
+                roster_mode = self.control.pop("roster_mode", None)
+                if roster_mode is not None:
+                    applied = pipeline.set_roster_mode(str(roster_mode))
+                    self.control["roster_mode_active"] = applied
+
+                focus_mode = self.control.pop("focus_mode", None)
+                if focus_mode is not None:
+                    applied_focus = pipeline.set_focus_mode(str(focus_mode))
+                    self.control["focus_mode_active"] = applied_focus
+
+                near_ball_count = self.control.pop("near_ball_count", None)
+                if near_ball_count is not None:
+                    pipeline.set_near_ball_count(int(near_ball_count))
+
                 ok, frame = source.read()
                 if not ok or frame is None:
                     break
@@ -152,10 +166,19 @@ class MainWindow(QMainWindow):
         self.resize(1280, 720)
 
         label_cfg = cfg.get("label", {})
+        roster_cfg = cfg.get("roster", {})
+        focus_cfg = cfg.get("focus", {})
         self.label_position = (
             "below" if str(label_cfg.get("position", "above")).lower() == "below" else "above"
         )
         self.font_px = max(4, int(label_cfg.get("font_px", 8)))
+        self.roster_mode = str(roster_cfg.get("mode", "starting_xi")).strip().lower()
+        if self.roster_mode not in {"starting_xi", "squad"}:
+            self.roster_mode = "starting_xi"
+        self.focus_mode = str(focus_cfg.get("mode", "all")).strip().lower().replace("-", "_")
+        if self.focus_mode not in {"all", "near_ball"}:
+            self.focus_mode = "all"
+        self.near_ball_count = max(1, int(focus_cfg.get("near_ball_count", 5)))
         self.overlay = OverlayWindow(
             opacity=float(label_cfg.get("opacity", 0.72)),
             font_px=self.font_px,
@@ -166,9 +189,13 @@ class MainWindow(QMainWindow):
         self.control: Dict[str, Any] = {
             "paused": False,
             "label_position": self.label_position,
+            "roster_mode": self.roster_mode,
+            "focus_mode": self.focus_mode,
+            "near_ball_count": self.near_ball_count,
         }
         self.worker = PipelineWorker(cfg, self.out_queue, self.control)
         self.worker.start()
+        self._refresh_title()
 
         self._frame_size = (1280, 720)
         self.timer = QTimer(self)
@@ -179,6 +206,8 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("D"), self, activated=self._toggle_debug)
         QShortcut(QKeySequence("S"), self, activated=self._swap_teams)
         QShortcut(QKeySequence("P"), self, activated=self._toggle_label_position)
+        QShortcut(QKeySequence("X"), self, activated=self._toggle_roster_mode)
+        QShortcut(QKeySequence("B"), self, activated=self._toggle_focus_mode)
         QShortcut(QKeySequence("]"), self, activated=self._font_bigger)
         QShortcut(QKeySequence("["), self, activated=self._font_smaller)
         QShortcut(QKeySequence("Q"), self, activated=self.close)
@@ -198,9 +227,17 @@ class MainWindow(QMainWindow):
     def _toggle_label_position(self) -> None:
         self.label_position = "below" if self.label_position == "above" else "above"
         self.control["label_position"] = self.label_position
-        self.setWindowTitle(
-            f"{self.cfg.get('ui', {}).get('window_title', 'PlayerTag')}  [{self.label_position}, {self.font_px}px]"
-        )
+        self._refresh_title()
+
+    def _toggle_roster_mode(self) -> None:
+        self.roster_mode = "squad" if self.roster_mode == "starting_xi" else "starting_xi"
+        self.control["roster_mode"] = self.roster_mode
+        self._refresh_title()
+
+    def _toggle_focus_mode(self) -> None:
+        self.focus_mode = "near_ball" if self.focus_mode == "all" else "all"
+        self.control["focus_mode"] = self.focus_mode
+        self._refresh_title()
 
     def _font_bigger(self) -> None:
         self._set_font_px(self.font_px + 1)
@@ -211,8 +248,16 @@ class MainWindow(QMainWindow):
     def _set_font_px(self, font_px: int) -> None:
         self.font_px = max(4, min(48, int(font_px)))
         self.overlay.set_font_px(self.font_px)
+        self._refresh_title()
+
+    def _refresh_title(self) -> None:
+        active = self.control.get("roster_mode_active", self.roster_mode)
+        mode_label = "XI" if active == "starting_xi" else "squad"
+        focus = self.control.get("focus_mode_active", self.focus_mode)
+        focus_label = f"near-ball:{self.near_ball_count}" if focus == "near_ball" else "all"
+        base = self.cfg.get("ui", {}).get("window_title", "PlayerTag")
         self.setWindowTitle(
-            f"{self.cfg.get('ui', {}).get('window_title', 'PlayerTag')}  [{self.label_position}, {self.font_px}px]"
+            f"{base}  [{self.label_position}, {self.font_px}px, {mode_label}, {focus_label}]"
         )
 
     def _on_tick(self) -> None:
@@ -221,6 +266,15 @@ class MainWindow(QMainWindow):
         except queue.Empty:
             self._sync_overlay()
             return
+
+        active_mode = self.control.get("roster_mode_active")
+        if active_mode and active_mode != self.roster_mode:
+            self.roster_mode = str(active_mode)
+            self._refresh_title()
+        active_focus = self.control.get("focus_mode_active")
+        if active_focus and active_focus != self.focus_mode:
+            self.focus_mode = str(active_focus)
+            self._refresh_title()
 
         frame = result.frame_bgr
         self._frame_size = (frame.shape[1], frame.shape[0])
@@ -231,6 +285,7 @@ class MainWindow(QMainWindow):
                 result.fps,
                 show_boxes=self.show_boxes,
                 show_team_labels=self.show_team_labels,
+                ball_xyxy=result.ball_xyxy,
             )
         self.video.show_bgr(frame)
         self.overlay.set_labels(result.labels)

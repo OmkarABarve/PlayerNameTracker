@@ -21,7 +21,7 @@ def test_parse_color_formats():
 def test_file_roster_lookup():
     roster = FileRoster(ROSTER)
     assert roster.lookup("Liverpool", 10) == "Philippe Coutinho"
-    assert roster.lookup("Manchester City", 10) == "Sergio Agüero"
+    assert roster.lookup("Manchester City", 10) == "Sergio Aguero"
     assert roster.lookup("Liverpool", 99) is None
 
 
@@ -40,9 +40,27 @@ def test_statsbomb_join_keeps_kit_colors():
 
 
 def test_load_roster_with_statsbomb_path():
-    roster = load_roster(ROSTER, LINEUP)
+    roster = load_roster(ROSTER, LINEUP, mode="squad")
     assert roster.lookup("Manchester City", 7) == "Raheem Sterling"
     assert roster.kits()["Manchester City"].jersey_color is not None
+
+
+def test_starting_xi_mode_hides_bench():
+    roster = load_roster(ROSTER, mode="starting_xi")
+    assert roster.mode == "starting_xi"
+    assert roster.lookup("Liverpool", 10) == "Philippe Coutinho"
+    # Bench / non-starter should not resolve in XI mode.
+    assert roster.lookup("Liverpool", 9) is None
+    assert roster.lookup("Manchester City", 72) is None
+    roster.set_mode("squad")
+    assert roster.lookup("Liverpool", 9) == "Christian Benteke"
+    assert roster.lookup("Manchester City", 72) == "Kelechi Iheanacho"
+
+
+def test_toggle_roster_mode():
+    roster = load_roster(ROSTER, mode="starting_xi")
+    assert roster.toggle_mode() == "squad"
+    assert roster.toggle_mode() == "starting_xi"
 
 
 def test_cluster_binds_to_sheet_colors():

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -17,10 +17,24 @@ def draw_debug(
     *,
     show_boxes: bool = True,
     show_team_labels: bool = True,
+    ball_xyxy: Optional[Tuple[float, float, float, float]] = None,
 ) -> np.ndarray:
     if not show_boxes and not show_team_labels:
         return frame_bgr
     out = frame_bgr.copy()
+    if show_boxes and ball_xyxy is not None:
+        x1, y1, x2, y2 = [int(v) for v in ball_xyxy]
+        cv2.rectangle(out, (x1, y1), (x2, y2), (0, 255, 255), 2)
+        cv2.putText(
+            out,
+            "ball",
+            (x1, max(15, y1 - 6)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
     for tr in tracks:
         x1, y1, x2, y2 = [int(v) for v in tr.xyxy]
         color = (40, 220, 40) if tr.locked else (40, 180, 255)

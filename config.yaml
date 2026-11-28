@@ -6,6 +6,7 @@ detect:
   model: yolo11n.pt
   imgsz: 640
   conf: 0.35
+  ball_conf: 0.15  # sports-ball can be softer than person
   device: null  # null = auto
   min_box_area: 800
   grass_hue_low: 35
@@ -35,6 +36,9 @@ identity:
   relock_confidence: 0.85
   relock_min_reads: 4
   team_mismatch_frames: 12
+  near_ball_team_mismatch_frames: 5  # drop wrong locks faster in the scrum
+  require_team: true  # never name from jersey number alone (stops 23->"3"=Sagna)
+  single_digit_min_reads: 2  # one-digit OCR needs two agreeing reads
 
 team:
   outlier_lab_distance: 45.0
@@ -50,8 +54,20 @@ label:
   ema_alpha: 0.35
   font_px: 8  # point size; half of the original 16. Change anytime, or use [ ] / P in-app.
 
+focus:
+  # all = every identified player. near_ball = only the N closest to the ball.
+  # Ball YOLO flickers; ball_hold_frames keeps the last ball ~1s so names do not blink.
+  mode: all  # all | near_ball
+  near_ball_count: 5
+  ball_hold_frames: 25
+  ball_ema_alpha: 0.45
+  focus_sticky_frames: 12
+  ball_max_area_frac: 0.02
+
 roster:
   path: fixtures/rosters/sample_roster.xlsx
+  # starting_xi = only players marked starting=yes (cleaner). squad = full sheet.
+  mode: starting_xi
   statsbomb_path: null  # e.g. fixtures/statsbomb/lineup.json
   google_sheet_id: null
 

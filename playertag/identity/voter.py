@@ -35,6 +35,8 @@ class IdentityLock:
         relock_min_reads: int = 4,
         min_confidence: float = 0.45,
         team_mismatch_frames: int = 12,
+        require_team: bool = True,
+        single_digit_min_reads: int = 2,
     ):
         self.roster = roster
         self.lock_confidence = lock_confidence
@@ -45,6 +47,8 @@ class IdentityLock:
         self.relock_min_reads = relock_min_reads
         self.min_confidence = min_confidence
         self.team_mismatch_frames = team_mismatch_frames
+        self.require_team = require_team
+        self.single_digit_min_reads = max(1, int(single_digit_min_reads))
         self._tracks: Dict[int, TrackIdentity] = {}
 
     def reset(self) -> None:
@@ -60,15 +64,28 @@ class IdentityLock:
         for tid in dead:
             del self._tracks[tid]
 
+    def set_team_mismatch_frames(self, frames: int) -> None:
+        self.team_mismatch_frames = max(1, int(frames))
+
     def update_team(self, track_id: int, team: str) -> None:
         tr = self.get(track_id)
-        if tr.locked and tr.team and team not in (tr.team, "unknown"):
+        if tr.locked and tr.team and tr.team != "unknown" and team not in (tr.team, "unknown"):
             tr.team_mismatch_streak += 1
             if tr.team_mismatch_streak >= self.team_mismatch_frames:
                 self._clear_lock(tr)
         else:
             if team != "unknown":
                 tr.team_mismatch_streak = 0
+                # If locked under unknown/wrong team, adopt shirt team only when it
+                # still matches the locked roster entry; otherwise start mismatch.
+                if tr.locked and tr.number is not None:
+                    name_for_shirt = self.roster.lookup(team, tr.number)
+                    if name_for_shirt != tr.name:
+                        tr.team_mismatch_streak += 1
+                        if tr.team_mismatch_streak >= self.team_mismatch_frames:
+                            self._clear_lock(tr)
+                            tr.team = team
+                        return
                 tr.team = team
             elif tr.team is None:
                 tr.team = team
@@ -82,9 +99,31 @@ class IdentityLock:
         tr.team_mismatch_streak = 0
 
     def _resolve_name(self, team: Optional[str], number: int) -> Optional[str]:
+        if self.require_team:
+            if not team or team == "unknown":
+                return None
+            return self.roster.lookup(team, number)
         if team and team != "unknown":
             return self.roster.lookup(team, number)
         return self.roster.lookup(None, number)
+
+    def _min_reads_for_number(self, number: int, base: int) -> int:
+        # 23 -> "3" is a common OCR miss near the ball; demand more evidence.
+        if 0 <= number <= 9:
+            return max(base, self.single_digit_min_reads)
+        return base
+
+    def _try_lock(self, tr: TrackIdentity, number: int, min_conf: float, min_reads: int) -> bool:
+        need = self._min_reads_for_number(number, min_reads)
+        if self._count_number(tr.high_reads, number, min_conf) < need:
+            return False
+        name = self._resolve_name(tr.team, number)
+        if not name:
+            return False
+        tr.locked = True
+        tr.number = number
+        tr.name = name
+        return True
 
     def observe_ocr(self, track_id: int, number_text: Optional[str], confidence: float) -> None:
         tr = self.get(track_id)
@@ -101,7 +140,8 @@ class IdentityLock:
                 return
             if confidence >= self.relock_confidence:
                 tr.candidate_reads.append((number, confidence))
-                if self._count_number(tr.candidate_reads, number, self.relock_confidence) >= self.relock_min_reads:
+                need = self._min_reads_for_number(number, self.relock_min_reads)
+                if self._count_number(tr.candidate_reads, number, self.relock_confidence) >= need:
                     name = self._resolve_name(tr.team, number)
                     if name:
                         tr.number = number
@@ -110,26 +150,11 @@ class IdentityLock:
                         tr.high_reads.clear()
             return
 
-        # Not locked yet.
         tr.high_reads.append((number, confidence))
-        # Hard lock path.
-        if (
-            confidence >= self.lock_confidence
-            and self._count_number(tr.high_reads, number, self.lock_confidence) >= self.lock_min_reads
-        ):
-            name = self._resolve_name(tr.team, number)
-            if name:
-                tr.locked = True
-                tr.number = number
-                tr.name = name
+        if confidence >= self.lock_confidence:
+            if self._try_lock(tr, number, self.lock_confidence, self.lock_min_reads):
                 return
-        # Soft lock path: several agreeing slightly softer reads.
-        if self._count_number(tr.high_reads, number, self.soft_lock_confidence) >= self.soft_lock_min_reads:
-            name = self._resolve_name(tr.team, number)
-            if name:
-                tr.locked = True
-                tr.number = number
-                tr.name = name
+        self._try_lock(tr, number, self.soft_lock_confidence, self.soft_lock_min_reads)
 
     @staticmethod
     def _count_number(reads: Deque[tuple[int, float]], number: int, min_conf: float) -> int:

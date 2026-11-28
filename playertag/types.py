@@ -29,3 +29,5 @@ class FrameResult:
     fps: float = 0.0
     frame_index: int = 0
     scene_cut: bool = False
+    ball_xyxy: Optional[tuple[float, float, float, float]] = None
+    focus_mode: str = "all"
