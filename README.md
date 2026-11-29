@@ -26,11 +26,17 @@ Edit [`config.yaml`](config.yaml):
 ## Run
 
 ```bash
+# Video-file mode (default): play a local match inside PlayerTag
 python -m playertag.main
-# or
+python -m playertag.main --mode video_file --video path\to\clip.mkv
+
+# Screen-stream mode: overlay names on VLC / a broadcast window
+pip install mss
+python -m playertag.main --mode screen_stream --pick-region
+
 python -m playertag.main --font-px 8 --label-position below --roster-mode starting_xi
 python -m playertag.main --focus-mode near_ball --near-ball-count 5
-python scripts/run_playertag.py --video path\to\clip.mkv
+python -m playertag.main --memory   # re-attach names after camera pans (hotkey M)
 ```
 
 `ui.show_boxes` and `ui.show_team_labels` default off, so playback shows player names only. Press `D` to turn the detection boxes and the team tag above each player on together.

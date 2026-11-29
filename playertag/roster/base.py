@@ -35,6 +35,9 @@ class InMemoryRoster:
     def numbers_for(self, team: str) -> List[int]:
         return sorted(n for (t, n) in self.players if t == team)
 
+    def teams_with_number(self, number: int) -> List[str]:
+        return sorted({t for (t, n) in self.players if n == int(number)})
+
     def add_player(self, team: str, number: int, name: str) -> None:
         self.players[(team, int(number))] = name
 

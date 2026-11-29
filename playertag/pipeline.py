@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -11,6 +11,11 @@ from playertag.detect.filter import filter_player_detections
 from playertag.detect.yolo import YoloPersonDetector
 from playertag.focus.ball_hold import BallHold
 from playertag.focus.near_ball import FocusHold, nearest_track_ids
+from playertag.identity.appearance_memory import (
+    AppearanceMemory,
+    extract_appearance_feature,
+    player_crop,
+)
 from playertag.identity.voter import IdentityLock
 from playertag.ocr.base import JerseyOcr
 from playertag.ocr.paddle import build_ocr
@@ -26,17 +31,23 @@ from playertag.types import DebugTrack, FrameResult
 
 
 def _torso_crop(frame_bgr: np.ndarray, xyxy: np.ndarray) -> Optional[np.ndarray]:
+    """Crop the jersey-number band (upper/mid back), not the full body."""
     x1, y1, x2, y2 = [int(v) for v in xyxy]
     h = max(1, y2 - y1)
     w = max(1, x2 - x1)
-    ty1 = y1 + int(0.12 * h)
-    ty2 = y1 + int(0.55 * h)
-    tx1 = x1 + int(0.18 * w)
-    tx2 = x2 - int(0.18 * w)
+    # Slightly taller than before — numbers sit mid-back on many kits.
+    ty1 = y1 + int(0.10 * h)
+    ty2 = y1 + int(0.62 * h)
+    tx1 = x1 + int(0.15 * w)
+    tx2 = x2 - int(0.15 * w)
     if ty2 <= ty1 or tx2 <= tx1:
         return None
     crop = frame_bgr[ty1:ty2, tx1:tx2]
     return crop if crop.size else None
+
+
+def _box_center(xyxy: np.ndarray) -> Tuple[float, float]:
+    return (float(xyxy[0] + xyxy[2]) * 0.5, float(xyxy[1] + xyxy[3]) * 0.5)
 
 
 class Pipeline:
@@ -51,6 +62,7 @@ class Pipeline:
         label_cfg = cfg.get("label", {})
         roster_cfg = cfg.get("roster", {})
         focus_cfg = cfg.get("focus", {})
+        memory_cfg = cfg.get("memory", {})
 
         if roster is None:
             roster = load_roster(
@@ -91,9 +103,10 @@ class Pipeline:
             outlier_lab_distance=float(team_cfg.get("outlier_lab_distance", 45.0)),
             swap=bool(team_cfg.get("swap", False)),
         )
+        # Near-ball uses stricter identity; all mode matches pre-near_ball recognition.
+        near_ball = self.focus_mode == "near_ball"
         mismatch = int(id_cfg.get("team_mismatch_frames", 12))
-        if self.focus_mode == "near_ball":
-            # Crowded duals near the ball swap tracks more often — drop bad locks faster.
+        if near_ball:
             mismatch = int(id_cfg.get("near_ball_team_mismatch_frames", min(mismatch, 5)))
         self.identity = IdentityLock(
             roster,
@@ -105,8 +118,13 @@ class Pipeline:
             relock_min_reads=int(id_cfg.get("relock_min_reads", 4)),
             min_confidence=float(ocr_cfg.get("min_confidence", 0.45)),
             team_mismatch_frames=mismatch,
-            require_team=bool(id_cfg.get("require_team", True)),
+            require_team=bool(id_cfg.get("require_team", False)),
             single_digit_min_reads=int(id_cfg.get("single_digit_min_reads", 2)),
+            shared_number_min_reads=int(id_cfg.get("shared_number_min_reads", 2)),
+            strict=near_ball,
+            handoff_frames=int(id_cfg.get("handoff_frames", 60)),
+            handoff_max_dist=float(id_cfg.get("handoff_max_dist", 110.0)),
+            wrong_club_frames=int(id_cfg.get("wrong_club_frames", 3)),
         )
         self.smoother = EmaSmoother(
             alpha=float(label_cfg.get("ema_alpha", 0.35)),
@@ -126,6 +144,26 @@ class Pipeline:
         self.every_n = int(ocr_cfg.get("every_n_frames", 8))
         self.locked_every_n = int(ocr_cfg.get("locked_every_n_frames", 45))
         self.max_per_frame = int(ocr_cfg.get("max_per_frame", 2))
+        # Skip OCR on postage-stamp boxes — EasyOCR never reads them and just
+        # burns the queue while track IDs flip.
+        self.ocr_min_crop_area = int(ocr_cfg.get("min_crop_area", 700))
+        self.ocr_remap_max_dist = float(ocr_cfg.get("remap_max_dist", 120.0))
+
+        # Opt-in appearance memory. When disabled, self.memory stays None and
+        # process() never touches the gallery — zero behavior change.
+        self.memory_enabled = bool(memory_cfg.get("enabled", False))
+        self.memory_clear_on_scene_cut = bool(memory_cfg.get("clear_on_scene_cut", False))
+        self.memory: Optional[AppearanceMemory] = None
+        if self.memory_enabled:
+            self.memory = AppearanceMemory(
+                match_threshold=float(memory_cfg.get("match_threshold", 0.78)),
+                margin=float(memory_cfg.get("margin", 0.04)),
+                ema_alpha=float(memory_cfg.get("ema_alpha", 0.25)),
+                max_players=int(memory_cfg.get("max_players", 28)),
+                max_samples_per_player=int(memory_cfg.get("max_samples_per_player", 12)),
+                store_every_n=int(memory_cfg.get("store_every_n", 15)),
+                match_min_crop_area=int(memory_cfg.get("match_min_crop_area", 1200)),
+            )
 
         self._frame_index = 0
         self._fps = 0.0
@@ -155,8 +193,34 @@ class Pipeline:
         if isinstance(self.roster, ModeRoster):
             new_mode = self.roster.set_mode(mode)
             self.identity.reset()
+            if self.memory is not None:
+                self.memory.reset()
             return new_mode
         return "squad"
+
+    def set_memory_enabled(self, enabled: bool) -> bool:
+        """Toggle appearance memory at runtime. Off → gallery discarded."""
+        enabled = bool(enabled)
+        self.memory_enabled = enabled
+        self.cfg.setdefault("memory", {})["enabled"] = enabled
+        if not enabled:
+            self.memory = None
+            return False
+        if self.memory is None:
+            memory_cfg = self.cfg.get("memory", {})
+            self.memory = AppearanceMemory(
+                match_threshold=float(memory_cfg.get("match_threshold", 0.78)),
+                margin=float(memory_cfg.get("margin", 0.04)),
+                ema_alpha=float(memory_cfg.get("ema_alpha", 0.25)),
+                max_players=int(memory_cfg.get("max_players", 28)),
+                max_samples_per_player=int(memory_cfg.get("max_samples_per_player", 12)),
+                store_every_n=int(memory_cfg.get("store_every_n", 15)),
+                match_min_crop_area=int(memory_cfg.get("match_min_crop_area", 1200)),
+            )
+        return True
+
+    def toggle_memory(self) -> bool:
+        return self.set_memory_enabled(not self.memory_enabled)
 
     def toggle_roster_mode(self) -> str:
         if isinstance(self.roster, ModeRoster):
@@ -174,7 +238,9 @@ class Pipeline:
         self.focus_mode = self._normalize_focus_mode(mode)
         id_cfg = self.cfg.get("identity", {})
         base = int(id_cfg.get("team_mismatch_frames", 12))
-        if self.focus_mode == "near_ball":
+        near_ball = self.focus_mode == "near_ball"
+        self.identity.set_strict(near_ball)
+        if near_ball:
             self.identity.set_team_mismatch_frames(
                 int(id_cfg.get("near_ball_team_mismatch_frames", min(base, 5)))
             )
@@ -196,6 +262,101 @@ class Pipeline:
         self.team.reset_binding()
         self.ball_hold.reset()
         self.focus_hold.reset()
+        # Keep look gallery across pans by default; optional wipe for ads/kickoff.
+        if self.memory is not None and self.memory_clear_on_scene_cut:
+            self.memory.reset()
+
+    def _apply_ocr_results(
+        self,
+        live_ids: Set[int],
+        centers: Dict[int, Tuple[float, float]],
+    ) -> None:
+        """
+        Apply OCR hits to live tracks.
+
+        EasyOCR is slow; ByteTrack IDs often change before the result returns.
+        If the original track_id is gone, reattach by nearest player center.
+        """
+        for res in self.ocr_worker.poll():
+            tid = int(res.track_id)
+            if tid in live_ids:
+                self.identity.observe_ocr(tid, res.text, res.confidence)
+                continue
+            # Track died — find who is standing where the crop came from.
+            if not centers or res.cx == 0.0 and res.cy == 0.0:
+                continue
+            best_id = None
+            best_d = self.ocr_remap_max_dist
+            for live_id, (cx, cy) in centers.items():
+                d = ((cx - res.cx) ** 2 + (cy - res.cy) ** 2) ** 0.5
+                if d < best_d:
+                    best_d = d
+                    best_id = live_id
+            if best_id is not None:
+                self.identity.observe_ocr(best_id, res.text, res.confidence)
+
+    def _try_memory_attach(
+        self,
+        frame_bgr: np.ndarray,
+        track_id: int,
+        xyxy: np.ndarray,
+        team: str,
+        claimed_names: Set[str],
+    ) -> bool:
+        """Re-attach a name from appearance memory. No-op if memory is off."""
+        if self.memory is None:
+            return False
+        tr = self.identity.get(track_id)
+        if tr.locked:
+            return False
+        crop = player_crop(frame_bgr, xyxy)
+        if crop is None:
+            return False
+        if crop.shape[0] * crop.shape[1] < self.memory.match_min_crop_area:
+            return False
+        feat = extract_appearance_feature(crop)
+        if feat is None:
+            return False
+        hit = self.memory.match(feat, team=team, exclude_names=claimed_names)
+        if hit is None:
+            return False
+        ok = self.identity.apply_memory_lock(
+            track_id, team=hit.team, number=hit.number, name=hit.name
+        )
+        if ok:
+            claimed_names.add(hit.name)
+        return ok
+
+    def _maybe_remember(
+        self,
+        frame_bgr: np.ndarray,
+        track_id: int,
+        xyxy: np.ndarray,
+        team: str,
+        number: Optional[int],
+        name: Optional[str],
+    ) -> None:
+        if self.memory is None or not name or number is None:
+            return
+        if not team or team == "unknown":
+            return
+        # Throttle writes per track so memory stays cheap.
+        store_n = max(1, self.memory.store_every_n)
+        if self._frame_index % store_n != track_id % store_n:
+            return
+        crop = player_crop(frame_bgr, xyxy)
+        if crop is None:
+            return
+        feat = extract_appearance_feature(crop)
+        if feat is None:
+            return
+        self.memory.remember(
+            feat,
+            team=team,
+            number=int(number),
+            name=name,
+            frame_index=self._frame_index,
+        )
 
     def process(self, frame_bgr: np.ndarray) -> FrameResult:
         t0 = time.perf_counter()
@@ -217,18 +378,22 @@ class Pipeline:
         fh, fw = frame_bgr.shape[:2]
         ball_xyxy = self.ball_hold.update(bundle.ball, fw, fh)
 
-        for res in self.ocr_worker.poll():
-            self.identity.observe_ocr(res.track_id, res.text, res.confidence)
-
         labels: List[LabelAnchor] = []
         debug_tracks: List[DebugTrack] = []
         live_ids: Set[int] = set()
         ocr_submitted = 0
         focus_ids: Optional[Set[int]] = None
+        centers: Dict[int, Tuple[float, float]] = {}
 
         if len(tracked) > 0 and tracked.tracker_id is not None:
             track_ids = [int(t) for t in tracked.tracker_id]
             live_now = set(track_ids)
+            for i, tid in enumerate(track_ids):
+                centers[tid] = _box_center(tracked.xyxy[i])
+
+            # Reattach OCR by position if ByteTrack id flipped while EasyOCR ran.
+            self._apply_ocr_results(live_now, centers)
+
             if self.focus_mode == "near_ball":
                 raw_focus = nearest_track_ids(
                     track_ids,
@@ -241,15 +406,32 @@ class Pipeline:
                 self.focus_hold.reset()
 
             teams = self.team.classify_tracks(frame_bgr, tracked.xyxy)
+            claimed_names: Set[str] = set()
+
             for i, track_id in enumerate(track_ids):
                 live_ids.add(track_id)
                 team = teams[i] if i < len(teams) else "unknown"
-                self.identity.update_team(track_id, team)
-                tr = self.identity.get(track_id)
                 xyxy = tracked.xyxy[i]
+                cx, cy = centers.get(track_id, _box_center(xyxy))
+                self.identity.set_anchor(track_id, cx, cy)
+                self.identity.update_team(track_id, team)
+
+            # Reattach names from previous track-ids before we draw labels.
+            self.identity.reattach_handoffs(centers, claimed_names=claimed_names)
+
+            for i, track_id in enumerate(track_ids):
+                team = teams[i] if i < len(teams) else "unknown"
+                xyxy = tracked.xyxy[i]
+                tr = self.identity.get(track_id)
                 in_focus = focus_ids is None or track_id in focus_ids
 
-                # Schedule OCR — in near-ball mode, only for players near the ball.
+                if self.memory is not None and not tr.locked:
+                    self._try_memory_attach(
+                        frame_bgr, track_id, xyxy, team, claimed_names
+                    )
+                    tr = self.identity.get(track_id)
+
+                # Pre-near_ball OCR schedule: simple round-robin, all mode = everyone.
                 should = False
                 if in_focus:
                     if tr.locked:
@@ -268,12 +450,21 @@ class Pipeline:
                     and not self.ocr_worker.is_pending(track_id)
                 ):
                     crop = _torso_crop(frame_bgr, xyxy)
-                    if crop is not None and self.ocr_worker.submit(track_id, crop, self._frame_index):
-                        ocr_submitted += 1
+                    if crop is not None:
+                        cx, cy = centers.get(track_id, _box_center(xyxy))
+                        if self.ocr_worker.submit(
+                            track_id, crop, self._frame_index, cx=cx, cy=cy
+                        ):
+                            ocr_submitted += 1
 
                 name = self.identity.label_for(track_id) if in_focus else None
                 if name:
                     labels.append(self.smoother.update(track_id, xyxy, name))
+                    claimed_names.add(name)
+                    if self.memory is not None and tr.locked:
+                        self._maybe_remember(
+                            frame_bgr, track_id, xyxy, team, tr.number, tr.name
+                        )
 
                 debug_tracks.append(
                     DebugTrack(
@@ -286,8 +477,13 @@ class Pipeline:
                         locked=tr.locked,
                     )
                 )
+        else:
+            for res in self.ocr_worker.poll():
+                self.identity.observe_ocr(res.track_id, res.text, res.confidence)
 
-        self.identity.prune(live_ids)
+        # Keep locked names across brief ByteTrack id flips (why labels "didn't stick").
+        claimed_now = {a.name for a in labels}
+        self.identity.prune_with_handoff(live_ids, centers, claimed_names=claimed_now)
         self.smoother.prune(live_ids)
 
         dt = time.perf_counter() - t0

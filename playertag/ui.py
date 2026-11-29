@@ -113,6 +113,11 @@ class PipelineWorker(threading.Thread):
                 if near_ball_count is not None:
                     pipeline.set_near_ball_count(int(near_ball_count))
 
+                memory_enabled = self.control.pop("memory_enabled", None)
+                if memory_enabled is not None:
+                    applied_mem = pipeline.set_memory_enabled(bool(memory_enabled))
+                    self.control["memory_enabled_active"] = applied_mem
+
                 ok, frame = source.read()
                 if not ok or frame is None:
                     break
@@ -179,6 +184,8 @@ class MainWindow(QMainWindow):
         if self.focus_mode not in {"all", "near_ball"}:
             self.focus_mode = "all"
         self.near_ball_count = max(1, int(focus_cfg.get("near_ball_count", 5)))
+        memory_cfg = cfg.get("memory", {})
+        self.memory_enabled = bool(memory_cfg.get("enabled", False))
         self.overlay = OverlayWindow(
             opacity=float(label_cfg.get("opacity", 0.72)),
             font_px=self.font_px,
@@ -192,6 +199,7 @@ class MainWindow(QMainWindow):
             "roster_mode": self.roster_mode,
             "focus_mode": self.focus_mode,
             "near_ball_count": self.near_ball_count,
+            "memory_enabled": self.memory_enabled,
         }
         self.worker = PipelineWorker(cfg, self.out_queue, self.control)
         self.worker.start()
@@ -208,6 +216,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("P"), self, activated=self._toggle_label_position)
         QShortcut(QKeySequence("X"), self, activated=self._toggle_roster_mode)
         QShortcut(QKeySequence("B"), self, activated=self._toggle_focus_mode)
+        QShortcut(QKeySequence("M"), self, activated=self._toggle_memory)
         QShortcut(QKeySequence("]"), self, activated=self._font_bigger)
         QShortcut(QKeySequence("["), self, activated=self._font_smaller)
         QShortcut(QKeySequence("Q"), self, activated=self.close)
@@ -239,6 +248,11 @@ class MainWindow(QMainWindow):
         self.control["focus_mode"] = self.focus_mode
         self._refresh_title()
 
+    def _toggle_memory(self) -> None:
+        self.memory_enabled = not self.memory_enabled
+        self.control["memory_enabled"] = self.memory_enabled
+        self._refresh_title()
+
     def _font_bigger(self) -> None:
         self._set_font_px(self.font_px + 1)
 
@@ -255,9 +269,11 @@ class MainWindow(QMainWindow):
         mode_label = "XI" if active == "starting_xi" else "squad"
         focus = self.control.get("focus_mode_active", self.focus_mode)
         focus_label = f"near-ball:{self.near_ball_count}" if focus == "near_ball" else "all"
+        mem = self.control.get("memory_enabled_active", self.memory_enabled)
+        mem_label = "mem" if mem else "no-mem"
         base = self.cfg.get("ui", {}).get("window_title", "PlayerTag")
         self.setWindowTitle(
-            f"{base}  [{self.label_position}, {self.font_px}px, {mode_label}, {focus_label}]"
+            f"{base}  [{self.label_position}, {self.font_px}px, {mode_label}, {focus_label}, {mem_label}]"
         )
 
     def _on_tick(self) -> None:
@@ -274,6 +290,10 @@ class MainWindow(QMainWindow):
         active_focus = self.control.get("focus_mode_active")
         if active_focus and active_focus != self.focus_mode:
             self.focus_mode = str(active_focus)
+            self._refresh_title()
+        active_mem = self.control.get("memory_enabled_active")
+        if active_mem is not None and bool(active_mem) != self.memory_enabled:
+            self.memory_enabled = bool(active_mem)
             self._refresh_title()
 
         frame = result.frame_bgr

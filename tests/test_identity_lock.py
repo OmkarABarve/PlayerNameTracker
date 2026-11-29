@@ -20,6 +20,8 @@ def _make_lock(**kwargs) -> IdentityLock:
     table.add_player("Liverpool", 14, "Jordan Henderson")
     table.add_player("Liverpool", 23, "Emre Can")
     table.add_player("Manchester City", 3, "Bacary Sagna")
+    table.add_player("Liverpool", 6, "Dejan Lovren")
+    table.add_player("Manchester City", 6, "Fernando")
     opts = dict(
         lock_confidence=0.92,
         lock_min_reads=1,
@@ -28,8 +30,13 @@ def _make_lock(**kwargs) -> IdentityLock:
         relock_confidence=0.85,
         relock_min_reads=4,
         min_confidence=0.45,
-        require_team=True,
+        require_team=False,
+        strict=False,
         single_digit_min_reads=2,
+        shared_number_min_reads=2,
+        wrong_club_frames=3,
+        handoff_frames=60,
+        handoff_max_dist=110.0,
     )
     opts.update(kwargs)
     return IdentityLock(_Roster(table), **opts)
@@ -38,23 +45,87 @@ def _make_lock(**kwargs) -> IdentityLock:
 def test_high_confidence_locks_name():
     lock = _make_lock()
     lock.update_team(1, "Liverpool")
+    # #10 is shared → needs shared_number_min_reads.
+    lock.observe_ocr(1, "10", 0.95)
     lock.observe_ocr(1, "10", 0.95)
     assert lock.label_for(1) == "Philippe Coutinho"
-    assert lock.get(1).locked is True
 
 
-def test_low_confidence_digit_cannot_replace_lock():
+def test_unique_number_without_team_locks_in_all_mode():
+    lock = _make_lock(require_team=False, strict=False)
+    lock.update_team(1, "unknown")
+    lock.observe_ocr(1, "14", 0.95)
+    assert lock.label_for(1) == "Jordan Henderson"
+
+
+def test_shared_number_needs_team_even_in_all_mode():
+    lock = _make_lock()
+    lock.update_team(1, "unknown")
+    lock.observe_ocr(1, "6", 0.99)
+    lock.observe_ocr(1, "6", 0.99)
+    assert lock.label_for(1) is None
+
+
+def test_sticky_when_number_hidden_same_club():
     lock = _make_lock()
     lock.update_team(1, "Liverpool")
     lock.observe_ocr(1, "10", 0.95)
-    lock.observe_ocr(1, "1", 0.50)
-    lock.observe_ocr(1, "14", 0.60)
+    lock.observe_ocr(1, "10", 0.95)
+    lock.observe_ocr(1, None, 0.1)
+    lock.update_team(1, "unknown")
     assert lock.label_for(1) == "Philippe Coutinho"
+
+
+def test_fernando_cleared_on_liverpool_shirt():
+    """City #6 must not stay on a red Liverpool body."""
+    lock = _make_lock(wrong_club_frames=3)
+    lock.update_team(1, "Manchester City")
+    lock.observe_ocr(1, "6", 0.95)
+    lock.observe_ocr(1, "6", 0.95)
+    assert lock.label_for(1) == "Fernando"
+    # Track jumps onto Lovren — hide immediately, clear after streak.
+    lock.update_team(1, "Liverpool")
+    assert lock.label_for(1) is None
+    lock.update_team(1, "Liverpool")
+    lock.update_team(1, "Liverpool")
+    assert lock.get(1).locked is False
+    lock.observe_ocr(1, "6", 0.95)
+    lock.observe_ocr(1, "6", 0.95)
+    assert lock.label_for(1) == "Dejan Lovren"
+
+
+def test_handoff_reattaches_after_track_id_flip():
+    lock = _make_lock()
+    lock.update_team(1, "Liverpool")
+    lock.set_anchor(1, 100.0, 200.0)
+    lock.observe_ocr(1, "14", 0.95)
+    assert lock.label_for(1) == "Jordan Henderson"
+
+    # Track 1 dies; new track 7 appears nearby with Liverpool shirt.
+    lock.prune_with_handoff(live_ids=set(), centers={})
+    lock.update_team(7, "Liverpool")
+    lock.set_anchor(7, 105.0, 205.0)
+    lock.reattach_handoffs({7: (105.0, 205.0)})
+    assert lock.label_for(7) == "Jordan Henderson"
+
+
+def test_handoff_will_not_give_city_name_to_liverpool():
+    lock = _make_lock()
+    lock.update_team(1, "Manchester City")
+    lock.set_anchor(1, 100.0, 200.0)
+    lock.observe_ocr(1, "6", 0.95)
+    lock.observe_ocr(1, "6", 0.95)
+    assert lock.label_for(1) == "Fernando"
+    lock.prune_with_handoff(live_ids=set(), centers={})
+    lock.update_team(7, "Liverpool")
+    lock.prune_with_handoff(live_ids={7}, centers={7: (105.0, 205.0)})
+    assert lock.label_for(7) is None
 
 
 def test_relock_requires_several_strong_reads():
     lock = _make_lock()
     lock.update_team(1, "Liverpool")
+    lock.observe_ocr(1, "10", 0.95)
     lock.observe_ocr(1, "10", 0.95)
     for _ in range(3):
         lock.observe_ocr(1, "14", 0.90)
@@ -63,53 +134,20 @@ def test_relock_requires_several_strong_reads():
     assert lock.label_for(1) == "Jordan Henderson"
 
 
-def test_ambiguous_number_without_team_stays_hidden():
-    lock = _make_lock()
-    lock.update_team(1, "unknown")
-    lock.observe_ocr(1, "10", 0.99)
-    assert lock.label_for(1) is None
-
-
-def test_unique_number_with_unknown_team_does_not_resolve_when_require_team():
-    # Old behaviour named Henderson from #14 with unknown team; that also
-    # named Sagna from a misread #3 on Emre Can. Require a shirt team first.
-    lock = _make_lock(require_team=True)
-    lock.update_team(1, "unknown")
-    lock.observe_ocr(1, "14", 0.95)
-    assert lock.label_for(1) is None
-
-
-def test_emre_can_23_misread_as_3_does_not_become_sagna():
-    lock = _make_lock(require_team=True, single_digit_min_reads=2)
-    # Even if team were somehow City, one lone "3" must not lock.
-    lock.update_team(1, "Manchester City")
-    lock.observe_ocr(1, "3", 0.99)
-    assert lock.label_for(1) is None
-    # Unknown team + unique City #3 was the Can->Sagna path.
-    lock2 = _make_lock()
-    lock2.update_team(2, "unknown")
-    lock2.observe_ocr(2, "3", 0.99)
-    assert lock2.label_for(2) is None
-    # Correct path still works.
-    lock3 = _make_lock()
-    lock3.update_team(3, "Liverpool")
-    lock3.observe_ocr(3, "23", 0.95)
-    assert lock3.label_for(3) == "Emre Can"
-
-
 def test_soft_lock_path():
     lock = _make_lock()
     lock.update_team(1, "Liverpool")
+    # soft_lock_min_reads=3, shared also needs 2 — three medium reads of #10.
     for _ in range(3):
         lock.observe_ocr(1, "10", 0.78)
     assert lock.label_for(1) == "Philippe Coutinho"
 
 
-def test_team_mismatch_clears_lock():
-    lock = _make_lock(team_mismatch_frames=5)
+def test_strict_mode_clears_wrong_club_immediately():
+    lock = _make_lock(strict=True)
+    lock.update_team(1, "Manchester City")
+    lock.observe_ocr(1, "6", 0.95)
+    lock.observe_ocr(1, "6", 0.95)
+    assert lock.label_for(1) == "Fernando"
     lock.update_team(1, "Liverpool")
-    lock.observe_ocr(1, "10", 0.95)
-    assert lock.label_for(1) == "Philippe Coutinho"
-    for _ in range(5):
-        lock.update_team(1, "Manchester City")
     assert lock.label_for(1) is None

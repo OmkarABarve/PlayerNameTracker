@@ -17,6 +17,8 @@ class OcrJob:
     track_id: int
     crop: np.ndarray
     frame_index: int
+    cx: float = 0.0
+    cy: float = 0.0
 
 
 @dataclass
@@ -25,6 +27,8 @@ class OcrResult:
     text: Optional[str]
     confidence: float
     frame_index: int
+    cx: float = 0.0
+    cy: float = 0.0
 
 
 class OcrWorker:
@@ -37,9 +41,23 @@ class OcrWorker:
         self._pending: Dict[int, int] = {}
         self._thread.start()
 
-    def submit(self, track_id: int, crop: np.ndarray, frame_index: int) -> bool:
+    def submit(
+        self,
+        track_id: int,
+        crop: np.ndarray,
+        frame_index: int,
+        *,
+        cx: float = 0.0,
+        cy: float = 0.0,
+    ) -> bool:
         """Non-blocking submit. Returns False if queue is full."""
-        job = OcrJob(track_id=track_id, crop=crop.copy(), frame_index=frame_index)
+        job = OcrJob(
+            track_id=track_id,
+            crop=crop.copy(),
+            frame_index=frame_index,
+            cx=float(cx),
+            cy=float(cy),
+        )
         try:
             self._jobs.put_nowait(job)
             self._pending[track_id] = frame_index
@@ -76,6 +94,8 @@ class OcrWorker:
                     text=text,
                     confidence=float(conf),
                     frame_index=job.frame_index,
+                    cx=job.cx,
+                    cy=job.cy,
                 )
             )
 

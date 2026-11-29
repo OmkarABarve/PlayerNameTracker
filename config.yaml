@@ -1,5 +1,22 @@
+# video_file = first half. video_file2 = second half. screen_stream = VLC / broadcast capture.
+source:
+  mode: video_file  # video_file | video_file2 | screen_stream
+
 video:
   path: data/soccernet/england_epl/2015-2016/2015-11-21 - 20-30 Manchester City 1 - 4 Liverpool/1_720p.mkv
+  video_file2: data/soccernet/england_epl/2015-2016/2015-11-21 - 20-30 Manchester City 1 - 4 Liverpool/2_720p.mkv
+  drop_late_frames: true
+
+screen:
+  # Absolute screen rectangle covering the VLC / stream video area (not the whole desktop).
+  # Or launch with: python -m playertag.main --mode screen_stream --pick-region
+  pick_region: false
+  monitor: 1
+  left: 0
+  top: 0
+  width: 1280
+  height: 720
+  target_fps: 25
   drop_late_frames: true
 
 detect:
@@ -21,27 +38,37 @@ track:
 
 ocr:
   backend: easyocr  # easyocr | paddle
-  every_n_frames: 8
-  max_per_frame: 2
+  # Looser / more frequent number reads so locks happen earlier.
+  every_n_frames: 5
+  max_per_frame: 3
   locked_every_n_frames: 45
-  min_confidence: 0.45
+  min_confidence: 0.35   # was 0.45 — accept weaker digit reads into the voter
   upscale: 2.5
   gpu: true
 
 identity:
-  lock_confidence: 0.92
+  # Number lock is intentionally looser; shirt colour binding stays strict (team:).
+  lock_confidence: 0.82      # was 0.92 — hard-lock sooner on a clear read
   lock_min_reads: 1
-  soft_lock_confidence: 0.75
-  soft_lock_min_reads: 3
-  relock_confidence: 0.85
+  soft_lock_confidence: 0.60 # was 0.75
+  soft_lock_min_reads: 2     # was 3 — two agreeing medium reads enough
+  relock_confidence: 0.85    # keep high — don't flip names casually
   relock_min_reads: 4
   team_mismatch_frames: 12
-  near_ball_team_mismatch_frames: 5  # drop wrong locks faster in the scrum
-  require_team: true  # never name from jersey number alone (stops 23->"3"=Sagna)
-  single_digit_min_reads: 2  # one-digit OCR needs two agreeing reads
+  # Strict guards (require team, fast drop, extra digit reads) apply ONLY in near_ball.
+  near_ball_team_mismatch_frames: 5
+  require_team: false  # unique numbers can lock without team; shared (#6/#10/#20) always need team
+  single_digit_min_reads: 2
+  shared_number_min_reads: 2
+  # Stickiness: keep name ~2.4s after track id dies; reattach by position+team.
+  handoff_frames: 60
+  handoff_max_dist: 110
+  # Clear City name on a Liverpool shirt after this many wrong-colour frames.
+  wrong_club_frames: 3
 
 team:
-  outlier_lab_distance: 45.0
+  # Keep colour classifier strong (unchanged / slightly tighter than default).
+  outlier_lab_distance: 40.0
   swap: false
 
 scene:
@@ -52,7 +79,7 @@ label:
   position: above  # above | below
   opacity: 0.72
   ema_alpha: 0.35
-  font_px: 8  # point size; half of the original 16. Change anytime, or use [ ] / P in-app.
+  font_px: 8  # [ ] / ] in-app to tweak
 
 focus:
   # all = every identified player. near_ball = only the N closest to the ball.
@@ -63,6 +90,19 @@ focus:
   ball_ema_alpha: 0.45
   focus_sticky_frames: 12
   ball_max_area_frac: 0.02
+
+memory:
+  # Off by default — no appearance gallery, same behavior as before.
+  # On: after OCR locks a player, store a look embedding; when the camera pans
+  # back and ByteTrack gives a new id, re-attach the name without OCR.
+  # Works in video_file and screen_stream. Hotkey: M
+  enabled: false
+  match_threshold: 0.78
+  margin: 0.04
+  ema_alpha: 0.25
+  store_every_n: 15
+  max_players: 28
+  clear_on_scene_cut: false  # keep looks across pans; wipe only if you want ads/kickoff resets
 
 roster:
   path: fixtures/rosters/sample_roster.xlsx

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from PyQt6.QtCore import Qt, QPoint, QRect
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PyQt6.QtWidgets import QWidget
 
 from playertag.geometry import LetterboxMapping, letterbox_mapping
@@ -66,6 +66,20 @@ class OverlayWindow(QWidget):
         self.setGeometry(QRect(top_left, geo.size()))
         self._mapping = letterbox_mapping(frame_w, frame_h, geo.width(), geo.height())
 
+    def sync_to_screen_region(
+        self,
+        left: int,
+        top: int,
+        width: int,
+        height: int,
+        frame_w: int,
+        frame_h: int,
+    ) -> None:
+        """Pin the overlay to an absolute screen rectangle (VLC / stream capture)."""
+        self._frame_size = (frame_w, frame_h)
+        self.setGeometry(QRect(int(left), int(top), int(width), int(height)))
+        self._mapping = letterbox_mapping(frame_w, frame_h, int(width), int(height))
+
     def set_font_px(self, font_px: int) -> None:
         self.font_px = max(4, int(font_px))
         self.update()
@@ -78,11 +92,10 @@ class OverlayWindow(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        color = QColor(255, 255, 255)
-        color.setAlphaF(max(0.0, min(1.0, self.opacity)))
-        pen = QPen(QColor(0, 0, 0, int(180 * self.opacity)))
-        painter.setPen(pen)
-        font = QFont("Segoe UI", self.font_px, QFont.Weight.DemiBold)
+        alpha = max(0.0, min(1.0, self.opacity))
+        fill = QColor(255, 255, 255)
+        fill.setAlphaF(alpha)
+        font = QFont("Segoe UI", self.font_px, QFont.Weight.Normal)
         painter.setFont(font)
 
         mapping = self._mapping
@@ -95,9 +108,9 @@ class OverlayWindow(QWidget):
             text_w = metrics.horizontalAdvance(lab.name)
             tx = int(x - 0.5 * text_w)
             ty = int(y)
-            # Soft shadow then soft text.
-            painter.setPen(QColor(0, 0, 0, int(140 * self.opacity)))
+            # Soft shadow then text (non-bold 8px default).
+            painter.setPen(QColor(0, 0, 0, int(140 * alpha)))
             painter.drawText(tx + 1, ty + 1, lab.name)
-            painter.setPen(color)
+            painter.setPen(fill)
             painter.drawText(tx, ty, lab.name)
         painter.end()
